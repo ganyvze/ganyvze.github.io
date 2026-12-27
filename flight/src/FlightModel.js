@@ -35,12 +35,12 @@ function isaMach(h, v) {
 /* ------------------------------------------------------------------ */
 /*  气动系数表 (自变量: 攻角, 单位: 度; 线性插值)                          */
 /* ------------------------------------------------------------------ */
-// 升力系数 CL —— 含失速后的骤降与深失速区
+// 升力系数 CL —— 含失速后的骤降与深失速区 (CL(0°)=0.20, 约 206kt 平飞 1G)
 const CL_TABLE = [
   [-180, -0.05], [-150, -0.62], [-120, -0.70], [-100, -0.28], [-90, 0.05],
   [-60, 0.75], [-45, 0.62], [-30, 0.55], [-24, 0.05], [-20, -0.50],
-  [-16.5, -0.95], [-13, -0.62], [-9, -0.28], [-5, -0.02], [-2, 0.14],
-  [0, 0.26], [4, 0.62], [8, 0.96], [11, 1.18], [14, 1.44],
+  [-16.5, -0.95], [-13, -0.78], [-9, -0.52], [-5, -0.22], [-2, 0.02],
+  [0, 0.20], [4, 0.56], [8, 0.92], [11, 1.16], [14, 1.43],
   [16.5, 1.52], [19, 1.16], [23, 1.02], [28, 1.10], [35, 1.18],
   [45, 1.24], [60, 0.95], [75, 0.42], [90, 0.06], [105, -0.35],
   [120, -0.66], [150, -0.62], [180, -0.05],
@@ -54,14 +54,15 @@ const CD0_TABLE = [
   [24, 0.43], [30, 0.52], [40, 0.70], [60, 1.05], [90, 1.60],
   [120, 1.75], [150, 1.72], [180, 1.90],
 ];
-// 俯仰力矩系数 CM (关于重心, 抬头为正) —— 负斜率 = 纵向静稳定
-// 深失速区 (α>28°) 保持中性微负: 让机头可自然下坠退出失速, 避免深失速锁死
+// 俯仰力矩系数 CM (关于重心, 抬头为正) —— α=0° 处归零, 负斜率 = 纵向静稳定
+// 消除无配平杆系下的高速过度自动抬头; 深失速区保持微负便于自然改出
 const CM_TABLE = [
-  [-180, 0.0], [-90, 0.0], [-60, -0.02], [-45, 0.05], [-30, 0.06],
-  [-20, 0.09], [-12, 0.10], [-8, 0.085], [-4, 0.062], [0, 0.045],
-  [3, 0.026], [5, 0.008], [7, -0.012], [10, -0.038], [13, -0.066],
-  [15, -0.09], [17, -0.085], [19, -0.06], [22, -0.03], [28, -0.012],
-  [35, -0.012], [45, 0.0], [60, 0.0], [90, 0.0], [180, 0.0],
+  [-180, 0.0], [-90, 0.0], [-60, -0.02], [-45, 0.04], [-30, 0.06],
+  [-20, 0.085], [-16.5, 0.11], [-12, 0.098], [-8, 0.068], [-4, 0.035],
+  [-2, 0.018], [0, 0.0], [2, -0.017], [4, -0.034], [7, -0.059],
+  [10, -0.084], [13, -0.106], [15, -0.118], [17, -0.104], [19, -0.076],
+  [22, -0.046], [28, -0.024], [35, -0.020], [45, -0.005], [60, 0.0],
+  [90, 0.0], [180, 0.0],
 ];
 function lookup(tab, deg) {
   const x = clamp(deg, tab[0][0], tab[tab.length - 1][0]);
@@ -82,9 +83,27 @@ const GEAR_CFG = [
   { x: -0.35, y: -1.72, k: 95000, c: 9800, brake: true, steer: false },// 左主轮
 ];
 
+// 机体外形碰撞点 (机体系: +X 机头 / +Y 右翼 / +Z 机腹; 与 Aircraft.js 几何尺寸对应)
+// 任一点入地/入水即判坠毁 —— 覆盖倒扣撞地、侧翻撞翼、大俯角扎地、收轮机腹触地等情况
+const AIRFRAME_PTS = [
+  { x: 3.9,   y: 0.0,   z: 0.0 },    // 机头 / 桨毂
+  { x: 0.55,  y: 0.0,   z: -1.10 },  // 座舱盖顶部 (倒扣核心点)
+  { x: -3.65, y: 0.0,   z: -1.52 },  // 垂尾顶端   (倒扣核心点)
+  { x: -3.72, y: 0.0,   z: -0.05 },  // 尾锥
+  { x: -3.42, y: 2.35,  z: -0.05 },  // 右平尾尖
+  { x: -3.42, y: -2.35, z: -0.05 },  // 左平尾尖
+  { x: 0.1,   y: 6.0,   z: -0.25 },  // 右翼尖
+  { x: 0.1,   y: -6.0,  z: -0.25 },  // 左翼尖
+  { x: 1.4,   y: 0.0,   z: 0.85 },   // 前机身腹 (收轮迫降)
+  { x: -0.8,  y: 0.0,   z: 0.90 },   // 中机身腹 (收轮迫降)
+  { x: -2.1,  y: 0.0,   z: 0.68 },   // 后机身腹 (尾擦/收轮; 保留正常起降抬头余量)
+];
+
 export class FlightModel {
   constructor(opts = {}) {
     this.terrainHeight = opts.terrainHeight ?? (() => 0);
+    this.isWater = opts.isWater ?? (() => false);
+    this.waterLevel = opts.waterLevel ?? -18;
     this.obstacleHit = opts.obstacleHit ?? (() => false);   // 建筑等实体障碍碰撞 (x,y,z)→bool
     this.C = {
       // ---- 质量与惯量 ----
@@ -109,7 +128,7 @@ export class FlightModel {
       Cn_da: -0.0046,             // 副翼反偏航 ·(已含 22° 行程)
       CM_de: 0.18,                // 升降舵俯仰效能 ·(每单位输入, 已含 25° 行程; TE上偏符号已折算)
       CM_q: -15.0,                // 俯仰阻尼
-      CM_flap: -0.035,            // 全放襟翼的低头力矩
+      CM_flap: -0.045,            // 全放襟翼的低头配平力矩 (抑制放襟翼上飘)
       alphaCritBase: 16.5,        // 干净构型临界攻角 (度)
       // ---- 舵面行程 (rad) ----
       defAil: 22 * DEG,
@@ -169,6 +188,7 @@ export class FlightModel {
     this._rBody = new THREE.Vector3(); this._wBody = new THREE.Vector3();
     this._fwd = new THREE.Vector3(); this._right = new THREE.Vector3();
     this._up = new THREE.Vector3(); this._sf = new THREE.Vector3();
+    this._ptW = new THREE.Vector3();
     this.gust = new THREE.Vector3();
 
     this.resetToRunway();
@@ -359,7 +379,8 @@ export class FlightModel {
     const uR = this.input.roll, uP = this.input.pitch, uY = this.input.rudder;
 
     const cl = C.Clb * beta + C.Clp * phat + C.Cl_da * uR * effCS + C.Cl_dr * uY * effCS;
-    const cm = lookup(CM_TABLE, aEff / DEG) + C.CM_q * qhat
+    // 俯仰静稳定项直接使用实时 alpha (避免迟滞削弱快速抬头时的恢复力矩)
+    const cm = lookup(CM_TABLE, alphaDeg) + C.CM_q * qhat
              + C.CM_de * uP * effCS + C.CM_flap * (this.flapDeg / 35);
     const cn = C.Cnb * beta + C.Cnr * rhat + C.Cn_dr * uY * effCS + C.Cn_da * uR * effCS;
 
@@ -399,6 +420,11 @@ export class FlightModel {
         this._hub.copy(this._hubLocal).applyQuaternion(this.quat).add(this.pos);
         const gap = this._hub.y - C.wheelR - this.terrainHeight(this._hub.x, this._hub.z);
         if (gap >= 0) { this.gearPen[i] = 0; continue; }
+
+        // 轮式飞机入水直接判定坠毁
+        if (this.isWater(this._hub.x, this._hub.z)) {
+          this.crashed = true;
+        }
 
         const pen = -gap;
         this.gearPen[i] = pen;
@@ -463,11 +489,16 @@ export class FlightModel {
     let spd = this.vel.length();
     if (spd > 220) this.vel.multiplyScalar(220 / spd);
     this.pos.addScaledVector(this.vel, h);
-    // 硬地板保险
-    const floor = this.terrainHeight(this.pos.x, this.pos.z) + 0.15;
-    if (this.pos.y < floor) { this.pos.y = floor; if (this.vel.y < 0) this.vel.y *= -0.25; }
 
-    /* ---- 障碍物碰撞 (塔台/机库等建筑: 结构损毁坠机) ---- */
+    // 硬地板保险 (触及重心下限即判坠毁, 防止倒扣或穿透后无限弹跳)
+    const floor = this.terrainHeight(this.pos.x, this.pos.z) + 0.15;
+    if (this.pos.y < floor) {
+      this.pos.y = floor;
+      if (this.vel.y < 0) this.vel.y *= -0.25;
+      this.crashed = true;
+    }
+
+    /* ---- 障碍物碰撞 (塔台/机库/航站楼/大桥/高楼/发射塔等: 结构损毁坠机) ---- */
     if (this.obstacleHit(this.pos.x, this.pos.y, this.pos.z)) {
       this.crashed = true;
     }
@@ -489,6 +520,19 @@ export class FlightModel {
     this.quat.z += 0.5 * (qw * wz + qx * wy - qy * wx) * h;
     this.quat.w += 0.5 * (-qx * wx - qy * wy - qz * wz) * h;
     this.quat.normalize();
+
+    /* ---- 12. 机体外形碰撞检测 (倒扣撞地 / 侧翻撞翼 / 扎地 / 收轮迫降 / 落水) ---- */
+    if (!this.crashed) {
+      for (let i = 0; i < AIRFRAME_PTS.length; i++) {
+        const pt = AIRFRAME_PTS[i];
+        this._ptW.set(pt.x, pt.y, pt.z).applyQuaternion(this.quat).add(this.pos);
+        const gH = this.terrainHeight(this._ptW.x, this._ptW.z);
+        if (this._ptW.y < gH - 0.05 || (this.isWater(this._ptW.x, this._ptW.z) && this._ptW.y < gH + 0.05)) {
+          this.crashed = true;
+          break;
+        }
+      }
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -501,10 +545,10 @@ export class FlightModel {
     const tH = this.terrainHeight(this.pos.x, this.pos.z);
     this._fW.set(0, -this.C.mass * GRAV, 0);
     this._fW.addScaledVector(this.vel, -0.25 * this.C.mass);   // 空气阻力近似
-    // 地面支撑
-    if (this.pos.y - tH < 0.3) {
+    // 地面/水面支撑
+    if (this.pos.y - tH < 0.55) {
       const k = 200000, c = 30000;
-      const pen = 0.3 - (this.pos.y - tH);
+      const pen = 0.55 - (this.pos.y - tH);
       let N = k * pen - c * this.vel.y;
       if (N > 0) this._fW.y += N;
       this._fW.x -= this.vel.x * 0.35 * this.C.mass;
@@ -512,7 +556,7 @@ export class FlightModel {
     }
     this.vel.addScaledVector(this._fW.multiplyScalar(1 / this.C.mass), FIXED_DT * 1);
     this.pos.addScaledVector(this.vel, h);
-    const floor = tH + 0.2;
+    const floor = tH + 0.45;
     if (this.pos.y < floor) { this.pos.y = floor; this.vel.y = 0; this.vel.x *= 0.6; this.vel.z *= 0.6; }
   }
 

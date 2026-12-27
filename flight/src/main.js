@@ -41,8 +41,10 @@ camera.lookAt(980, 1.5, 0);
 /* ---------------- 子系统 ---------------- */
 const env = new Environment(scene, renderer);
 const fm = new FlightModel({
-  terrainHeight: (x, z) => env.terrainHeight(x, z),
-  obstacleHit: (x, y, z) => env.obstacleHit(x, y, z),   // 塔台/机库等建筑碰撞
+  terrainHeight: (x, z) => env.surfaceHeight(x, z),   // 河湖处返回水面高度
+  isWater: (x, z) => env.isWater(x, z),               // 落水判定
+  waterLevel: env.waterLevel,
+  obstacleHit: (x, y, z) => env.obstacleHit(x, y, z), // 机场建筑/大桥/高楼/发射塔碰撞
 });
 const ac = new Aircraft(scene);
 const fx = new ExplosionEffect(scene);
@@ -243,9 +245,8 @@ function updateCamera(dt, st) {
     camera.position.copy(camPos);
     camera.lookAt(camTgt);
   } else if (camMode === 2) {
-    // 座舱: 飞行员眼睛位 + 机体姿态 + 抖振
-    _eye.applyQuaternion(st.quat);
-    _eyeW.copy(st.pos).add(_eye);
+    // 座舱: 飞行员眼睛位 (使用 copy 避免原地累乘导致偏移) + 机体姿态 + 抖振
+    _eyeW.copy(_eye).applyQuaternion(st.quat).add(st.pos);
     camera.position.copy(_eyeW);
     const shake = 0.0016 + st.buffet * 0.024
       + (st.onGround && Math.hypot(st.vel.x, st.vel.z) > 3 ? 0.003 : 0);
@@ -298,7 +299,7 @@ function loop() {
   if (!paused) fm.step(dt, input.controls);
   const st = fm.state;
 
-  // 坠机状态切换 (由物理模型判定结构过载/触地冲击/建筑撞击)
+  // 坠机状态切换 (由物理模型判定结构过载/外形撞地/落水/建筑撞击)
   if (!paused && st.crashed && !crashShown) {
     crashShown = true;
     crashBox.style.display = 'flex';
@@ -321,7 +322,7 @@ function loop() {
   }
   prevOnGround = st.onGround;
 
-  // 视景/机体动画/视角 (暂停时冻结; 环境照常渲染且由 simTime 驱动, 自然静止)
+  // 视景/机体动画/视角 (暂停时冻结)
   if (!paused) {
     ac.update({
       pos: st.pos, quat: st.quat,

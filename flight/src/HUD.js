@@ -656,14 +656,12 @@ export class HUD {
     cv.fill();
     cv.fillStyle = 'rgba(105,255,160,0.5)';
     cv.textAlign = 'center';
-    cv.fillText('拖拽鼠标 = 操纵杆 (下拖抬头 · 上推低头 · 左右压杆)', cx, y - R - 12 * s);
   }
 
   _lockIndicator(cx, H, s) {
     const cv = this.ctx;
     cv.fillStyle = 'rgba(105,255,160,0.5)';
     cv.textAlign = 'center';
-    cv.fillText('● 指针锁定 (Enter 释放)', cx, H - 46 * s);
   }
 
   /* ---------------- 工具 ---------------- */
